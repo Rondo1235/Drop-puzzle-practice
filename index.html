@@ -137,6 +137,7 @@ button:disabled{opacity:.45;cursor:default}
       <button data-add="bomb">💣 爆弾</button>
       <button id="undo" disabled>↶ 1つ戻す</button>
       <button id="addRoulette">＋ ルーレット</button>
+      <button id="toggleRouletteRun" aria-pressed="false">⏸ ルーレット停止</button>
     </div>
     <div class="saved-row" aria-label="保存した盤面">
       <input id="savedBoardName" class="saved-name" type="text" maxlength="30" placeholder="保存する盤面の名前" aria-label="保存する盤面の名前">
@@ -148,7 +149,7 @@ button:disabled{opacity:.45;cursor:default}
     <div class="image-import">
       <label for="boardImageInput">画像から盤面を読み込む</label>
       <input id="boardImageInput" type="file" accept="image/*">
-      <small>盤面だけを切り抜いた画像を選んでください。アップロード画像全体からドロップの並びを読み取り、5×4・6×5・7×6を自動判定します。</small>
+      <small>スマホで撮った画像も、アップロードした画像全体を使ってドロップの並びを読み取ります。5×4・6×5・7×6を自動判定します。</small>
     </div>    <section class="roulette-settings" aria-label="ドロップ生成数設定">
       <div class="settings-title">盤面を作り直すときの生成数</div>
       <div class="status" style="min-height:0;margin:0 0 9px">1回目の生成後、残りのマスに2回目のドロップを生成します。各回とも「ランダム」または0〜最大値を設定できます。</div>
@@ -182,7 +183,7 @@ button:disabled{opacity:.45;cursor:default}
   let enabledTypes = new Set(defaultTypes);
   let cells = [], roulette = [], cellElements = [], selected = -1, placing = null;
   let history = [];
-  let drag = -1, dragged = false, placingRoulette = false, resolving = false, generatingBoard = false, rouletteTimer = null, rouletteStartedAt = 0;
+  let drag = -1, dragged = false, placingRoulette = false, resolving = false, generatingBoard = false, rouletteTimer = null, rouletteStartedAt = 0, roulettePaused = false, roulettePausedElapsed = 0;
   let moveCount = 0;
   let currentRoute = [], lastRoute = [], routeOverlay = null;
   let routeReplayFrame = 0;
@@ -200,6 +201,7 @@ button:disabled{opacity:.45;cursor:default}
   const heldIcon = held.querySelector('.orb-icon');
   const intervalSelect = document.querySelector('#interval');
   const rouletteButton = document.querySelector('#addRoulette');
+  const rouletteRunButton = document.querySelector('#toggleRouletteRun');
   const typeOptions = document.querySelector('#typeOptions');
   const replayRouteButton = document.querySelector('#replayRoute');
   const generationOptions = [
@@ -816,8 +818,7 @@ button:disabled{opacity:.45;cursor:default}
     }
     // 濃い紫と白いドクロ部分の組み合わせで毒を判定する。
     return deepPurplePixels / total >= 0.12 && whitePixels / total >= 0.22;
-  }
-  function findSpecialTemplate(tilePixels, references) {
+  }  function findSpecialTemplate(tilePixels, references) {
     const variants = [];
     for (const scale of [0.9, 1, 1.1]) {
       for (const shiftY of [-2, 0, 2]) {
@@ -929,8 +930,10 @@ button:disabled{opacity:.45;cursor:default}
   }
   async function readBoardImage(image) {
     const canvas = document.createElement('canvas');
-    canvas.width = image.naturalWidth;
-    canvas.height = image.naturalHeight;
+    // スマホの高解像度画像も全体を保ったまま縮小して、端末負荷と座標ずれを抑える。
+    const sourceScale = Math.min(1, 1200 / Math.max(image.naturalWidth, image.naturalHeight));
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * sourceScale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * sourceScale));
     const context = canvas.getContext('2d', {willReadFrequently:true});
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
@@ -955,38 +958,27 @@ button:disabled{opacity:.45;cursor:default}
     const templateCanvas = document.createElement('canvas');
     templateCanvas.width = templateCanvas.height = 24;
     const templateContext = templateCanvas.getContext('2d', {willReadFrequently:true});
-    const nominalPitch = Math.min(canvas.width / targetW, canvas.height / targetH);
+    const nominalPitchX = canvas.width / targetW;
+    const nominalPitchY = canvas.height / targetH;
     const estimatedXPitch = detectedGrid?.x.pitch;
     const estimatedYPitch = detectedGrid?.y.pitch;
-    let cellPitch = nominalPitch;
-    if (estimatedXPitch && estimatedYPitch) {
-      const relativeDifference = Math.abs(estimatedXPitch - estimatedYPitch) / nominalPitch;
-      if (relativeDifference <= 0.08) {
-        cellPitch = (estimatedXPitch + estimatedYPitch) / 2;
-      } else {
-        // 片方の色投影がキャラクターや装飾に引っ張られた場合、画像サイズに近い軸の推定を使う。
-        cellPitch = Math.abs(estimatedXPitch - nominalPitch) <= Math.abs(estimatedYPitch - nominalPitch)
-          ? estimatedXPitch : estimatedYPitch;
-      }
-    } else {
-      cellPitch = estimatedXPitch || estimatedYPitch || nominalPitch;
-    }
-    const cellPitchX = cellPitch;
-    const cellPitchY = cellPitch;
-    const xStart = (canvas.width - (targetW - 1) * cellPitch) / 2;
-    const yStart = (canvas.height - (targetH - 1) * cellPitch) / 2;
-    const xCenters = Array.from({length:targetW}, (_, col) => xStart + col * cellPitch);
-    const yCenters = Array.from({length:targetH}, (_, row) => yStart + row * cellPitch);
+    // 横・縦をそれぞれ画像全体の寸法から計算する。スマホの縦長/横長スクショや
+    // 盤面の余白が異なる画像でも、一方の軸の推定値で他方をずらさない。
+    const cellPitchX = estimatedXPitch || nominalPitchX;
+    const cellPitchY = estimatedYPitch || nominalPitchY;
+    const xStart = (canvas.width - (targetW - 1) * cellPitchX) / 2;
+    const yStart = (canvas.height - (targetH - 1) * cellPitchY) / 2;
+    const xCenters = Array.from({length:targetW}, (_, col) => xStart + col * cellPitchX);
+    const yCenters = Array.from({length:targetH}, (_, row) => yStart + row * cellPitchY);
 
     for (let row = 0; row < targetH; row++) {
       for (let col = 0; col < targetW; col++) {
         const centerX = xCenters[col];
         const centerY = yCenters[row];
-        const radius = Math.min(cellPitchX, cellPitchY);
         const colorSamples = [];
         for (const [ox, oy] of sampleOffsets) {
-          const x = Math.max(0, Math.min(canvas.width - 1, Math.round(centerX + ox * radius)));
-          const y = Math.max(0, Math.min(canvas.height - 1, Math.round(centerY + oy * radius)));
+          const x = Math.max(0, Math.min(canvas.width - 1, Math.round(centerX + ox * cellPitchX)));
+          const y = Math.max(0, Math.min(canvas.height - 1, Math.round(centerY + oy * cellPitchY)));
           const i = (y * canvas.width + x) * 4;
           colorSamples.push([pixels[i], pixels[i+1], pixels[i+2]]);
         }
@@ -1243,6 +1235,18 @@ button:disabled{opacity:.45;cursor:default}
     if (!roulette.some(Boolean)) {
       stopRouletteTimer();
       rouletteStartedAt = 0;
+      draw();
+      return;
+    }
+
+    if (roulettePaused) {
+      stopRouletteTimer();
+      if (reset || !rouletteStartedAt) {
+        rouletteStartedAt = performance.now();
+        roulettePausedElapsed = 0;
+        resetRouletteHands();
+        rouletteAnimations.forEach(animation => animation?.pause());
+      }
       draw();
       return;
     }
@@ -1601,6 +1605,29 @@ button:disabled{opacity:.45;cursor:default}
     placingRoulette = !placingRoulette;
     rouletteButton.classList.toggle('active', placingRoulette);
     say(placingRoulette ? 'ルーレットを置くドロップをタップしてください。続けて複数のマスに置けます。' : 'ルーレットの配置を終了しました。');
+  };
+
+  rouletteRunButton.onclick = () => {
+    if (resolving || generatingBoard) return;
+    if (!roulette.some(Boolean)) {
+      say('先に盤面へルーレットを置いてください。');
+      return;
+    }
+    roulettePaused = !roulettePaused;
+    rouletteRunButton.textContent = roulettePaused ? '▶ ルーレット再開' : '⏸ ルーレット停止';
+    rouletteRunButton.setAttribute('aria-pressed', String(roulettePaused));
+    rouletteRunButton.classList.toggle('active', roulettePaused);
+    if (roulettePaused) {
+      roulettePausedElapsed = rouletteStartedAt ? performance.now() - rouletteStartedAt : 0;
+      stopRouletteTimer();
+      rouletteAnimations.forEach(animation => animation?.pause());
+      say('ルーレットを停止しました。');
+    } else {
+      if (rouletteStartedAt) rouletteStartedAt = performance.now() - roulettePausedElapsed;
+      rouletteAnimations.forEach(animation => animation?.play());
+      startRouletteTimer();
+      say('ルーレットを再開しました。');
+    }
   };
 
   intervalSelect.addEventListener('change', () => {
