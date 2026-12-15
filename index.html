@@ -32,6 +32,8 @@ body{margin:0;min-height:100vh;min-height:100dvh;background:radial-gradient(elli
 .cell{aspect-ratio:1;min-width:0;border-radius:50%;display:grid;place-items:center;position:relative;border:2px solid #ffffff35;cursor:grab;box-shadow:inset 0 4px 7px #ffffff45,inset 0 -6px 9px #0006,0 2px 4px #0006}
 .cell.grabbed,.cell.clearing,.cell.falling{will-change:transform,opacity}
 .cell:active{cursor:grabbing}
+.board .cell.darkness{border:2px solid #080a12!important;box-shadow:0 0 0 2px #080a12,inset 0 0 0 2px #080a12!important}
+.cell.darkness::before{content:"";position:absolute;z-index:3;inset:0;border-radius:50%;background:#080a12ed;pointer-events:none}
 .cell.selected{outline:3px solid white;outline-offset:1px;z-index:1}
 .cell.grabbed{transform:scale(.72);opacity:.3;filter:saturate(.65)}
 .cell.roulette{outline:2px dashed #fff;outline-offset:-5px}
@@ -137,6 +139,7 @@ button:disabled{opacity:.45;cursor:default}
       <button data-add="bomb">💣 爆弾</button>
       <button id="undo" disabled>↶ 1つ戻す</button>
       <button id="addRoulette">＋ ルーレット</button>
+      <button id="toggleDarkness" aria-pressed="false">🌑 暗闇を配置</button>
       <button id="toggleRouletteRun" aria-pressed="false">⏸ ルーレット停止</button>
     </div>
     <div class="saved-row" aria-label="保存した盤面">
@@ -189,6 +192,7 @@ button:disabled{opacity:.45;cursor:default}
   let routeReplayFrame = 0;
   let isRouteReplaying = false;
   let noSkyfall = false;
+  let darknessCells = Array(N).fill(false), placingDarkness = false, darknessPaintValue = true;
   let rouletteAnimations = [];
   const generationCounts = [
     Object.fromEntries(order.map(type => [type, ['fire','water','wood','light','dark','heart'].includes(type) ? 'random' : 0])),
@@ -201,6 +205,7 @@ button:disabled{opacity:.45;cursor:default}
   const heldIcon = held.querySelector('.orb-icon');
   const intervalSelect = document.querySelector('#interval');
   const rouletteButton = document.querySelector('#addRoulette');
+  const darknessButton = document.querySelector('#toggleDarkness');
   const rouletteRunButton = document.querySelector('#toggleRouletteRun');
   const typeOptions = document.querySelector('#typeOptions');
   const replayRouteButton = document.querySelector('#replayRoute');
@@ -260,6 +265,7 @@ button:disabled{opacity:.45;cursor:default}
       height: H,
       cells: cells.slice(),
       roulette: roulette.slice(),
+      darknessCells: darknessCells.slice(),
       generationCounts: generationCounts.map(settings => ({...settings})),
       savedAt: Date.now()
     };
@@ -290,6 +296,7 @@ button:disabled{opacity:.45;cursor:default}
     restoreGenerationCounts(item.generationCounts);
     cells = item.cells.map(type => order.includes(type) ? type : null);
     roulette = item.roulette.map((active, index) => Boolean(active && cells[index]));
+    darknessCells = Array.from({length:N}, (_, index) => Boolean(item.darknessCells?.[index] && cells[index]));
     moveCount = 0;
     moveCountLabel.textContent = moveCount;
     boardSizeSelect.value = W + 'x' + H;
@@ -299,6 +306,10 @@ button:disabled{opacity:.45;cursor:default}
     drag = -1;
     placing = null;
     placingRoulette = false;
+    placingDarkness = false;
+    darknessButton.textContent = '🌑 暗闇を配置';
+    darknessButton.classList.remove('active');
+    darknessButton.setAttribute('aria-pressed', 'false');
     rouletteButton.classList.remove('active');
     held.classList.remove('visible');
     draw();
@@ -344,7 +355,7 @@ button:disabled{opacity:.45;cursor:default}
   }
   function saveUndo() {
     if (!cells.length) return;
-    history.push({cells:cells.slice(), roulette:roulette.slice(), W, H, moveCount});
+    history.push({cells:cells.slice(), roulette:roulette.slice(), darknessCells:darknessCells.slice(), W, H, moveCount});
     if (history.length > 30) history.shift();
     undoButton.disabled = false;
   }
@@ -354,6 +365,7 @@ button:disabled{opacity:.45;cursor:default}
     const previous = history.pop();
     cells = previous.cells;
     roulette = previous.roulette;
+    darknessCells = previous.darknessCells || Array(N).fill(false);
     W = previous.W;
     H = previous.H;
     N = W * H;
@@ -591,6 +603,7 @@ button:disabled{opacity:.45;cursor:default}
       .filter(index => index >= 0));
     items.slice(0, emptyCells.length).forEach((type, index) => {
       cells[emptyCells[index]] = type;
+      darknessCells[emptyCells[index]] = false;
     });
   }
 
@@ -608,6 +621,7 @@ button:disabled{opacity:.45;cursor:default}
       const plan = getGenerationPlan();
       cells = Array(N).fill(null);
       roulette = Array(N).fill(false);
+      darknessCells = Array(N).fill(false);
       moveCount = 0;
       moveCountLabel.textContent = moveCount;
       selected = -1;
@@ -641,6 +655,7 @@ button:disabled{opacity:.45;cursor:default}
     cells.forEach((type, index) => {
       if (type === null) {
         cells[index] = randInitial();
+        darknessCells[index] = false;
         falls[index] = Math.floor(index / W) + 1;
       }
     });
@@ -1009,6 +1024,7 @@ button:disabled{opacity:.45;cursor:default}
     routeOverlay = null;
     cells = result;
     roulette = Array(N).fill(false);
+    darknessCells = Array(N).fill(false);
     moveCount = 0;
     moveCountLabel.textContent = '0';
     selected = -1;
@@ -1098,7 +1114,7 @@ button:disabled{opacity:.45;cursor:default}
 
     cells.forEach((type, index) => {
       const cell = cellElements[index];
-      cell.className = 'cell ' + (type || 'empty');
+      cell.className = 'cell ' + (type || 'empty') + (darknessCells[index] && type ? ' darkness' : '');
 
       if (roulette[index]) {
         cell.classList.add('roulette');
@@ -1119,7 +1135,7 @@ button:disabled{opacity:.45;cursor:default}
 
       if (index === drag) cell.classList.add('grabbed');
       cell.dataset.i = index;
-      cell.setAttribute('aria-label', type ? label[type] + 'ドロップ' + (roulette[index] ? '、ルーレット' : '') : '空');
+      cell.setAttribute('aria-label', type ? label[type] + 'ドロップ' + (roulette[index] ? '、ルーレット' : '') + (darknessCells[index] ? '、暗闇中' : '') : '空');
 
       if (type) {
         let symbol = cell.querySelector('.orb-icon');
@@ -1211,6 +1227,7 @@ button:disabled{opacity:.45;cursor:default}
     cells = Array.from({length:N}, randInitial);
     while (matches().size > 0) cells = Array.from({length:N}, randInitial);
     roulette = Array(N).fill(false);
+    darknessCells = Array(N).fill(false);
     moveCount = 0;
     moveCountLabel.textContent = moveCount;
     selected = -1;
@@ -1358,6 +1375,7 @@ button:disabled{opacity:.45;cursor:default}
       if (twiceError <= dx) { error += dx; y += sy; }
       const next = y * W + x;
       [cells[drag], cells[next]] = [cells[next], cells[drag]];
+      [darknessCells[drag], darknessCells[next]] = [darknessCells[next], darknessCells[drag]];
       drag = next;
       moveCount++;
       moveCountLabel.textContent = moveCount;
@@ -1382,6 +1400,7 @@ button:disabled{opacity:.45;cursor:default}
       if (twiceError <= dx) { error += dx; y += sy; }
       const next = y * W + x;
       cells[next] = placing;
+      darknessCells[next] = false;
       drag = next;
     }
 
@@ -1389,6 +1408,24 @@ button:disabled{opacity:.45;cursor:default}
     scheduleDraw();
   }
 
+  function paintDarknessAlongPath(destination) {
+    let x = drag % W, y = Math.floor(drag / W);
+    const x1 = destination % W, y1 = Math.floor(destination / W);
+    const dx = Math.abs(x1 - x), sx = x < x1 ? 1 : -1;
+    const dy = -Math.abs(y1 - y), sy = y < y1 ? 1 : -1;
+    let error = dx + dy;
+
+    while (x !== x1 || y !== y1) {
+      const twiceError = 2 * error;
+      if (twiceError >= dy) { error += dy; x += sx; }
+      if (twiceError <= dx) { error += dx; y += sy; }
+      const next = y * W + x;
+      if (cells[next]) darknessCells[next] = darknessPaintValue;
+      drag = next;
+    }
+    dragged = true;
+    scheduleDraw();
+  }
   function cellIndex(event) {
     const cell = event.target.closest('.cell');
     return cell ? Number(cell.dataset.i) : -1;
@@ -1436,6 +1473,7 @@ button:disabled{opacity:.45;cursor:default}
           await wait(180);
           blastGroup.forEach(index => {
             cells[index] = null;
+            darknessCells[index] = false;
             bombCleared.add(index);
           });
         }
@@ -1446,7 +1484,7 @@ button:disabled{opacity:.45;cursor:default}
 
           draw({clearing:new Set(remainingGroup)});
           await wait(180);
-          remainingGroup.forEach(index => { cells[index] = null; });
+          remainingGroup.forEach(index => { cells[index] = null; darknessCells[index] = false; });
         }
 
         const falls = Array(N).fill(0);
@@ -1454,13 +1492,14 @@ button:disabled{opacity:.45;cursor:default}
           const survivors = [];
           for (let row = H - 1; row >= 0; row--) {
             const index = row * W + col;
-            if (cells[index]) survivors.push({type:cells[index], sourceRow:row});
+            if (cells[index]) survivors.push({type:cells[index], darkness:darknessCells[index], sourceRow:row});
           }
 
           let targetRow = H - 1;
           for (const item of survivors) {
             const target = targetRow * W + col;
             cells[target] = item.type;
+            darknessCells[target] = item.darkness;
             falls[target] = targetRow - item.sourceRow;
             targetRow--;
           }
@@ -1468,6 +1507,7 @@ button:disabled{opacity:.45;cursor:default}
           while (targetRow >= 0) {
             const target = targetRow * W + col;
             cells[target] = null;
+            darknessCells[target] = false;
             falls[target] = 0;
             targetRow--;
           }
@@ -1504,6 +1544,18 @@ button:disabled{opacity:.45;cursor:default}
     if (index < 0) return;
     event.preventDefault();
 
+    if (placingDarkness) {
+      if (!cells[index]) { say('空のマスには暗闇を置けません。'); return; }
+      saveUndo();
+      darknessPaintValue = !darknessCells[index];
+      darknessCells[index] = darknessPaintValue;
+      drag = index;
+      dragged = false;
+      board.setPointerCapture(event.pointerId);
+      draw();
+      say(darknessPaintValue ? '暗闇をなぞって配置できます。' : '暗闇をなぞって解除できます。');
+      return;
+    }
     if (placingRoulette) {
       toggleRoulette(index);
       return;
@@ -1512,7 +1564,7 @@ button:disabled{opacity:.45;cursor:default}
     drag = index;
     dragged = false;
     saveUndo();
-    if (placing) cells[index] = placing;
+    if (placing) { cells[index] = placing; darknessCells[index] = false; }
     board.setPointerCapture(event.pointerId);
     draw();
     updateHeld(event);
@@ -1525,16 +1577,23 @@ button:disabled{opacity:.45;cursor:default}
     if (target) {
       const index = Number(target.dataset.i);
       if (index !== drag) {
-        if (placing) paintAlongPath(index);
+        if (placingDarkness) paintDarknessAlongPath(index);
+        else if (placing) paintAlongPath(index);
         else moveAlongPath(index);
       }
     }
 
-    updateHeld(event);
+    if (!placingDarkness) updateHeld(event);
   });
 
   board.addEventListener('pointerup', event => {
     if (drag < 0) return;
+    if (placingDarkness) {
+      drag = -1;
+      dragged = false;
+      draw();
+      return;
+    }
     const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('.cell');
     const endIndex = target ? Number(target.dataset.i) : drag;
     held.classList.remove('visible');
@@ -1542,6 +1601,7 @@ button:disabled{opacity:.45;cursor:default}
 
     if (placing) {
       cells[endIndex] = placing;
+      darknessCells[endIndex] = false;
       say('盤面を編集しました。3個以上そろうと自動で消えます。');
       draw();
     } else if (dragged) {
@@ -1582,11 +1642,27 @@ button:disabled{opacity:.45;cursor:default}
     say(noSkyfall ? '落ちコンなしを有効にしました。消去後、新しいドロップは補充されません。' : '落ちコンなしを解除しました。消去後、新しいドロップが補充されます。');
   };
 
+  darknessButton.onclick = () => {
+    if (resolving || generatingBoard) return;
+    placing = null;
+    placingRoulette = false;
+    rouletteButton.classList.remove('active');
+    document.querySelectorAll('[data-add]').forEach(button => button.classList.remove('primary'));
+    placingDarkness = !placingDarkness;
+    darknessButton.textContent = placingDarkness ? '🌑 暗闇配置中' : '🌑 暗闇を配置';
+    darknessButton.setAttribute('aria-pressed', String(placingDarkness));
+    darknessButton.classList.toggle('active', placingDarkness);
+    say(placingDarkness ? '暗闇を付けるドロップをなぞってください。暗闇の上からなぞると解除できます。' : '暗闇の配置を終了しました。');
+  };
   document.querySelectorAll('[data-add]').forEach(button => {
     button.onclick = () => {
       if (resolving || generatingBoard) return;
       placing = placing === button.dataset.add ? null : button.dataset.add;
       placingRoulette = false;
+      placingDarkness = false;
+      darknessButton.textContent = '🌑 暗闇を配置';
+      darknessButton.classList.remove('active');
+      darknessButton.setAttribute('aria-pressed', 'false');
       rouletteButton.classList.remove('active');
 
       document.querySelectorAll('[data-add]').forEach(other => {
@@ -1602,6 +1678,10 @@ button:disabled{opacity:.45;cursor:default}
     if (resolving || generatingBoard) return;
     placing = null;
     document.querySelectorAll('[data-add]').forEach(button => button.classList.remove('primary'));
+    placingDarkness = false;
+    darknessButton.classList.remove('active');
+    darknessButton.setAttribute('aria-pressed', 'false');
+    darknessButton.textContent = '🌑 暗闇を配置';
     placingRoulette = !placingRoulette;
     rouletteButton.classList.toggle('active', placingRoulette);
     say(placingRoulette ? 'ルーレットを置くドロップをタップしてください。続けて複数のマスに置けます。' : 'ルーレットの配置を終了しました。');
